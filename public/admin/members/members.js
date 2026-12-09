@@ -227,6 +227,79 @@ function promoteAllGrades() {
 	});
 }
 
+function commitInBatches(db, buildOps) {
+	var commits = [];
+	var batch = db.batch();
+	var opsInBatch = 0;
+
+	function enqueue(ref, data) {
+		if (opsInBatch === 500) {
+			commits.push(batch.commit());
+			batch = db.batch();
+			opsInBatch = 0;
+		}
+		batch.update(ref, data);
+		opsInBatch++;
+	}
+
+	buildOps(enqueue);
+
+	if (opsInBatch > 0) {
+		commits.push(batch.commit());
+	}
+	return Promise.all(commits);
+}
+
+function fetchAllEventSnapshots(db) {
+	return Promise.all([
+		db.collection("events").get(),
+		db.collection("socials").get(),
+		db.collection("project").doc("events").collection("events").get()
+	]);
+}
+
+function clearAllEventHoursGiven(db) {
+	return fetchAllEventSnapshots(db).then(function (snapshots) {
+		return commitInBatches(db, function (enqueue) {
+			snapshots.forEach(function (snapshot) {
+				snapshot.docs.forEach(function (doc) {
+					enqueue(doc.ref, { hoursGiven: {} });
+				});
+			});
+		});
+	});
+}
+
+function sumHoursGivenByUser(db) {
+	return fetchAllEventSnapshots(db).then(function (snapshots) {
+		var totals = {};
+
+		function ensureUser(uid) {
+			if (!totals[uid]) {
+				totals[uid] = { regularHours: 0, projectHours: 0, socialHours: 0 };
+			}
+			return totals[uid];
+		}
+
+		function addFromSnapshot(snapshot, fieldName) {
+			snapshot.docs.forEach(function (doc) {
+				var hoursGiven = doc.data().hoursGiven || {};
+				Object.keys(hoursGiven).forEach(function (uid) {
+					var amount = Number(hoursGiven[uid]);
+					if (!isNaN(amount) && amount !== 0) {
+						ensureUser(uid)[fieldName] += amount;
+					}
+				});
+			});
+		}
+
+		addFromSnapshot(snapshots[0], "regularHours");
+		addFromSnapshot(snapshots[1], "socialHours");
+		addFromSnapshot(snapshots[2], "projectHours");
+		return totals;
+	});
+}
+
 function resetAllHours() {
 	if (userList.length === 0) {
 		window.alert("No members to reset.");
@@ -241,29 +314,20 @@ function resetAllHours() {
 
 	toggleLoader();
 	var db = firebase.firestore();
-	var commits = [];
-	var batch = db.batch();
-	var opsInBatch = 0;
 
-	userList.forEach(function (user) {
-		if (opsInBatch === 500) {
-			commits.push(batch.commit());
-			batch = db.batch();
-			opsInBatch = 0;
-		}
-		batch.update(db.collection("users").doc(user.id), {
-			regularHours: 0,
-			projectHours: 0,
-			socialHours: 0,
-			justUpdatedBy: currentUser.uid + " (reset all hours)"
+	commitInBatches(db, function (enqueue) {
+		userList.forEach(function (user) {
+			enqueue(db.collection("users").doc(user.id), {
+				regularHours: 0,
+				projectHours: 0,
+				socialHours: 0,
+				justUpdatedBy: currentUser.uid + " (reset all hours)"
+			});
 		});
-		opsInBatch++;
-	});
-	if (opsInBatch > 0) {
-		commits.push(batch.commit());
-	}
-
-	Promise.all(commits).then(function () {
+	}).then(function () {
+		// Keep event awards in sync so "Hours Given" cannot outlive member totals.
+		return clearAllEventHoursGiven(db);
+	}).then(function () {
 		return db.collection("info").doc("hoursRequirements").set({
 			hoursLastResetAt: new Date().toISOString()
 		}, { merge: true });
@@ -280,5 +344,78 @@ function resetAllHours() {
 	}).catch(function (error) {
 		toggleLoader();
 		window.alert("Could not reset hours. Error: " + (error.message || error));
+	});
+}
+
+function rebuildHoursFromEvents() {
+	if (userList.length === 0) {
+		window.alert("No members to rebuild.");
+		return;
+	}
+
+	var currentUser = firebase.auth().currentUser;
+	if (!currentUser) {
+		window.alert("You must be signed in to rebuild hours.");
+		return;
+	}
+
+	toggleLoader();
+	var db = firebase.firestore();
+
+	sumHoursGivenByUser(db).then(function (eventTotals) {
+		var updates = [];
+		userList.forEach(function (user) {
+			var fromEvents = eventTotals[user.id] || { regularHours: 0, projectHours: 0, socialHours: 0 };
+			// Never lower existing totals (preserves blog awards / manual edits);
+			// only raise them when event awards are higher than the stored counters.
+			var nextRegular = Math.max(Number(user.regularHours) || 0, fromEvents.regularHours);
+			var nextProject = Math.max(Number(user.projectHours) || 0, fromEvents.projectHours);
+			var nextSocial = Math.max(Number(user.socialHours) || 0, fromEvents.socialHours);
+
+			if (
+				nextRegular === (Number(user.regularHours) || 0) &&
+				nextProject === (Number(user.projectHours) || 0) &&
+				nextSocial === (Number(user.socialHours) || 0)
+			) {
+				return;
+			}
+
+			updates.push({
+				user: user,
+				regularHours: nextRegular,
+				projectHours: nextProject,
+				socialHours: nextSocial
+			});
+		});
+
+		if (updates.length === 0) {
+			toggleLoader();
+			window.alert("No member hours needed rebuilding from event awards.");
+			return null;
+		}
+
+		return commitInBatches(db, function (enqueue) {
+			updates.forEach(function (update) {
+				enqueue(db.collection("users").doc(update.user.id), {
+					regularHours: update.regularHours,
+					projectHours: update.projectHours,
+					socialHours: update.socialHours,
+					justUpdatedBy: currentUser.uid + " (rebuild hours from events)"
+				});
+			});
+		}).then(function () {
+			updates.forEach(function (update) {
+				update.user.regularHours = update.regularHours;
+				update.user.projectHours = update.projectHours;
+				update.user.socialHours = update.socialHours;
+				update.user.html = buildMemberHtml(update.user);
+			});
+			updateShownList();
+			toggleLoader();
+			window.alert("Rebuilt hours for " + updates.length + " member" + (updates.length === 1 ? "" : "s") + " from event awards.");
+		});
+	}).catch(function (error) {
+		toggleLoader();
+		window.alert("Could not rebuild hours. Error: " + (error.message || error));
 	});
 }

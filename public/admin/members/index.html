@@ -29,12 +29,15 @@
 					class="material-icons right">file_download</i>Download xlsx</a>
 			<a href="#areyousurepromotegrades" class="waves-effect waves-light btn blue darken-4 modal-trigger"><i
 					class="material-icons right">school</i>Promote grades</a>
+			<a href="#areyousurerebuildhours" class="waves-effect waves-light btn blue darken-4 modal-trigger"><i
+					class="material-icons right">sync</i>Rebuild hours</a>
 			<a href="#areyousureresethours" class="waves-effect waves-light btn red darken-2 modal-trigger"><i
 					class="material-icons right">refresh</i>Reset all hours</a>
 		</div>
 		<div class="row">
 			<p class="grey-text">Download exports all members as a spreadsheet. Promote grades moves 10→11 and 11→12
-				(seniors stay at 12). Reset all hours sets every member's regular, project, and social hours to zero.</p>
+				(seniors stay at 12). Rebuild hours restores member totals from event awards when they show as 0.
+				Reset all hours zeros member totals and clears hours given on events.</p>
 		</div>
 		<div class="row">
 			<p class="col s4">Grade:</p>
@@ -100,11 +103,26 @@
 		</div>
 	</div>
 
+	<div id="areyousurerebuildhours" class="modal">
+		<div class="modal-content">
+			<h4 class="blue-text text-darken-4 center">Rebuild hours from events?</h4>
+			<p class="center">This will raise any member's regular, project, or social hours that are lower than the
+				total hours already recorded on events. Existing higher totals (for example from blog approvals) are kept.
+				Use this if members show 0 hours even though events still list hours given.</p>
+		</div>
+		<div class="modal-footer">
+			<a href="#!" class="modal-close waves-effect waves-blue btn-flat red-text">Cancel</a>
+			<a href="#!" onclick="rebuildHoursFromEvents(); return false;"
+				class="modal-close waves-effect waves-blue btn-flat blue-text text-darken-4">Rebuild hours</a>
+		</div>
+	</div>
+
 	<div id="areyousureresethours" class="modal">
 		<div class="modal-content">
 			<h4 class="red-text center">Reset all hours to zero?</h4>
-			<p class="center">This will set every member's regular, project, and social hours to 0. Members will only see
-				hour updates made after this reset. This cannot be undone automatically.</p>
+			<p class="center">This will set every member's regular, project, and social hours to 0 and clear hours given
+				on all events. Members will only see hour updates made after this reset. This cannot be undone
+				automatically.</p>
 		</div>
 		<div class="modal-footer">
 			<a href="#!" class="modal-close waves-effect waves-blue btn-flat red-text">Cancel</a>

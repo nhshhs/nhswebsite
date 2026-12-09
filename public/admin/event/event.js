@@ -111,8 +111,9 @@ $(document).ready(function () {
 				for (var i = 0; i < data.users.length; i++) {
 					firebase.firestore().collection("users").doc(data.users[i]).get().then(function (doc) {
 						if (doc.exists) {
-							if (doc.id in data.hoursGiven) {
-								userList += '<li class="collection-item"><div><span class="name">' + doc.data().firstName + " " + doc.data().lastName + '</span><div class="secondary-content" style="display: flex; align-items: center;"><p class="hours-text black-text" style="margin: 0; margin-right: 10px;">Hours Given: ' + data.hoursGiven[doc.id] + '</p><a href="#" class="edithours" data-hours="' + data.hoursGiven[doc.id] + '" style="margin-right: 10px;"><i class="material-icons" style="color: green;">edit</i></a><a href="#" class="removeuser"><i class="material-icons" style="color: red;">person_remove</i></a><p class="uid hide">' + doc.id + '</p></div></div></li>';
+							var hoursGivenMap = data.hoursGiven || {};
+							if (Object.prototype.hasOwnProperty.call(hoursGivenMap, doc.id)) {
+								userList += '<li class="collection-item"><div><span class="name">' + doc.data().firstName + " " + doc.data().lastName + '</span><div class="secondary-content" style="display: flex; align-items: center;"><p class="hours-text black-text" style="margin: 0; margin-right: 10px;">Hours Given: ' + hoursGivenMap[doc.id] + '</p><a href="#" class="edithours" data-hours="' + hoursGivenMap[doc.id] + '" style="margin-right: 10px;"><i class="material-icons" style="color: green;">edit</i></a><a href="#" class="removeuser"><i class="material-icons" style="color: red;">person_remove</i></a><p class="uid hide">' + doc.id + '</p></div></div></li>';
 							} else {
 								userList += '<li class="collection-item"><div><span class="name">' + doc.data().firstName + " " + doc.data().lastName + '</span><div class="secondary-content" style="display: flex; justify-content: space-between; align-items: center;"><a href="#" class="givehours"><i class="material-icons" style="color: blue;">access_time</i></a><a href="#" class="removeuser"><i class="material-icons" style="color: red;">person_remove</i></a><p class="uid hide">' + doc.id + '</p></div></div></li>';
 							}
@@ -335,37 +336,65 @@ function goBack() {
 function giveHours() {
 	toggleLoader();
 	var hours = parseFloat($("#hours").val());
+	if (isNaN(hours) || hours < 0) {
+		toggleLoader();
+		window.alert("Please enter a valid number of hours.");
+		return;
+	}
+
 	var hoursGivenUpdate = {};
 	hoursGivenUpdate['hoursGiven.' + uid] = hours;
 	
 	// Get current event data to check existing hours
 	var eventRef = getEventDocRef();
+	var userRef = firebase.firestore().collection("users").doc(uid);
 	
-	eventRef.get().then(function(doc) {
-		var data = doc.data();
-		var currentHours = data.hoursGiven && data.hoursGiven[uid] ? data.hoursGiven[uid] : 0;
+	Promise.all([eventRef.get(), userRef.get()]).then(function(results) {
+		var eventDoc = results[0];
+		var userDoc = results[1];
+		if (!eventDoc.exists) {
+			throw new Error("Event not found.");
+		}
+		if (!userDoc.exists) {
+			throw new Error("User not found.");
+		}
+
+		var data = eventDoc.data();
+		var hoursGivenMap = data.hoursGiven || {};
+		var currentHours = Number(hoursGivenMap[uid]) || 0;
+		var hoursField = getHoursFieldName();
+		var userData = userDoc.data();
+		var currentUserHours = Number(userData[hoursField]) || 0;
 		var hoursDifference = hours - currentHours;
+
+		// If this member was fully wiped but the event still shows an award,
+		// re-saving the same amount used to no-op (increment 0). Re-apply it.
+		// For members missing awards across many events, use Rebuild Hours.
+		if (hoursDifference === 0 && currentUserHours === 0 && currentHours > 0) {
+			hoursDifference = currentHours;
+		}
+
+		if (hoursDifference === 0) {
+			toggleLoader();
+			M.toast({ html: "No hour change needed for this member." });
+			return;
+		}
 		
 		var userUpdate = {
 			justUpdatedBy: firebase.auth().currentUser.uid + " for " + getEventTypeLabel() + " event: " + eventid,
 		};
-		userUpdate[getHoursFieldName()] = firebase.firestore.FieldValue.increment(hoursDifference);
+		userUpdate[hoursField] = firebase.firestore.FieldValue.increment(hoursDifference);
 		
-		firebase.firestore().collection("users").doc(uid).update(userUpdate).then(function () {
-			eventRef.update(hoursGivenUpdate).then(function () {
+		return userRef.update(userUpdate).then(function () {
+			return eventRef.update(hoursGivenUpdate).then(function () {
 				toggleLoader();
 				location.reload();
-			}).catch(function (error) {
-				console.log("Could not update event. Error: " + error);
-				toggleLoader();
 			});
-		}).catch(function (error) {
-			console.log("Could not update user. Error: " + error);
-			toggleLoader();
 		});
 	}).catch(function (error) {
-		console.log("Could not get event data. Error: " + error);
+		console.log("Could not give hours. Error: " + error);
 		toggleLoader();
+		window.alert("Could not give hours. Error: " + (error.message || error));
 	});
 }
 
